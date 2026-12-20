@@ -319,6 +319,126 @@ test('вырезание: 0 оставляет фото целиком, пуст
   assert(A.cutout(blank, 70) === null, 'на пустом листе что-то нашлось');
 });
 
+// ---- recognising the fish in a photo
+// Drawings of differently shaped fish on paper, all with the head on the right;
+// mirrored = true gives the same drawing looking left.
+const SHAPES = {
+  'обычная': g => {            // same as paperDrawing
+    g.beginPath(); g.ellipse(160, 100, 90, 50, 0, 0, 7); g.fill();
+    g.beginPath(); g.moveTo(80, 100); g.lineTo(30, 60); g.lineTo(30, 140); g.fill();
+  },
+  'с большим хвостом': g => {  // the tail is bigger than the body
+    g.beginPath(); g.ellipse(190, 100, 60, 35, 0, 0, 7); g.fill();
+    g.beginPath(); g.moveTo(140, 100); g.lineTo(40, 30); g.lineTo(40, 170); g.fill();
+  },
+  'с раздвоенным хвостом': g => {
+    g.beginPath(); g.ellipse(170, 100, 85, 40, 0, 0, 7); g.fill();
+    g.beginPath(); g.moveTo(95, 100); g.lineTo(35, 50); g.lineTo(60, 100); g.lineTo(35, 150); g.fill();
+  },
+  'узкая': g => {
+    g.beginPath(); g.ellipse(170, 100, 110, 22, 0, 0, 7); g.fill();
+    g.beginPath(); g.moveTo(70, 100); g.lineTo(30, 75); g.lineTo(30, 125); g.fill();
+  },
+  'круглая': g => {
+    g.beginPath(); g.arc(180, 100, 70, 0, 7); g.fill();
+    g.beginPath(); g.moveTo(115, 100); g.lineTo(70, 70); g.lineTo(70, 130); g.fill();
+  },
+};
+function drawing(shape, mirrored) {
+  const c = document.createElement('canvas'); c.width = 300; c.height = 200;
+  const g = c.getContext('2d');
+  g.fillStyle = '#f4f1ea'; g.fillRect(0, 0, 300, 200);
+  if (mirrored) { g.translate(300, 0); g.scale(-1, 1); }
+  g.fillStyle = '#2f6fb5'; SHAPES[shape](g);
+  g.fillStyle = '#111'; g.beginPath(); g.arc(225, 92, 5, 0, 7); g.fill();     // eye
+  return c;
+}
+const alphaAt = (c, x, y) => c.getContext('2d').getImageData(x, y, 1, 1).data[3];
+async function openFile(canvasWithPhoto) {      // goes through the real "choose a file" path
+  const blob = await new Promise(r => canvasWithPhoto.toBlob(r, 'image/png'));
+  $('addBtn').click();
+  const dt = new DataTransfer(); dt.items.add(new File([blob], 'fish.png', { type: 'image/png' }));
+  $('fileInput').files = dt.files;
+  $('fileInput').dispatchEvent(new Event('change'));
+  await waitFor(() => !$('stepPreview').hidden, 'предпросмотр');
+}
+function setCheck(id, on) { $(id).checked = on; $(id).dispatchEvent(new Event('change')); }
+
+test('распознавание: рыбка находится, соринка в неё не попадает', () => {
+  const seg = A.segment(paperDrawing(), 70);
+  assert(seg, 'рыбка не найдена');
+  near(seg.x0, 30, 2, 'левый край'); near(seg.x1, 250, 2, 'правый край');
+  near(seg.y0, 50, 2, 'верхний край'); near(seg.y1, 150, 2, 'нижний край');
+  assert(seg.mask[100 * 300 + 160] === 1, 'середина рыбы не отмечена');
+  assert(seg.mask[11 * 300 + 11] === 0, 'соринка отмечена как рыба');
+  assert(A.segment(paperDrawing(), 0) === null, 'при нулевой чувствительности поиск должен быть выключен');
+});
+
+test('направление головы определяется для рыб разной формы', () => {
+  for (const shape of Object.keys(SHAPES)) {
+    assert(A.detectFacing(A.segment(drawing(shape, false), 70)) === 1, `«${shape}», голова справа: определено неверно`);
+    assert(A.detectFacing(A.segment(drawing(shape, true), 70)) === -1, `«${shape}», голова слева: определено неверно`);
+  }
+});
+
+test('обрезка и прозрачность включаются по отдельности', () => {
+  const src = paperDrawing(), seg = A.segment(src, 70);
+  const both = A.buildFish(src, seg, { crop: true, transparent: true });
+  near(both.width, 221, 3, 'обрезка+прозрачность: ширина');
+  assert(alphaAt(both, 1, 1) === 0, 'обрезка+прозрачность: угол должен быть прозрачным');
+
+  const onlyClear = A.buildFish(src, seg, { crop: false, transparent: true });
+  assert(onlyClear.width === 300 && onlyClear.height === 200, 'только прозрачность: размер должен остаться');
+  assert(alphaAt(onlyClear, 5, 5) === 0 && alphaAt(onlyClear, 11, 11) === 0, 'только прозрачность: фон и соринка должны исчезнуть');
+  assert(alphaAt(onlyClear, 160, 100) === 255, 'только прозрачность: рыба должна остаться');
+
+  const onlyCrop = A.buildFish(src, seg, { crop: true, transparent: false });
+  assert(onlyCrop.width > 221 && onlyCrop.width < 250, 'только обрезка: ширина с небольшим запасом, получено ' + onlyCrop.width);
+  assert(alphaAt(onlyCrop, 1, 1) === 255, 'только обрезка: фон должен остаться');
+
+  const none = A.buildFish(src, seg, { crop: false, transparent: false });
+  assert(none.width === 300 && alphaAt(none, 1, 1) === 255, 'ничего не выбрано: фото должно остаться целиком');
+  assert(A.buildFish(src, null, { crop: true, transparent: true }).width === 300, 'без распознанной рыбки фото остаётся целиком');
+  assert(alphaAt(src, 5, 5) === 255, 'исходное фото не должно меняться');
+});
+
+test('фото с рыбой, смотрящей влево: разворачивается само, галочки работают', async () => {
+  await openFile(drawing('обычная', true));
+  assert($('facingMsg').textContent.includes('слева'), 'сообщение: ' + $('facingMsg').textContent);
+  assert($('optCrop').checked && $('optClear').checked && !$('optCrop').disabled, 'галочки должны быть включены и доступны');
+  setCheck('optCrop', false);                                   // keep the whole sheet, only make it transparent
+  $('goBtn').click();
+  const img = photoFish()[0].image;
+  assert(img.width === 300 && img.height === 200, `без обрезки размер должен остаться: ${img.width}x${img.height}`);
+  assert(alphaAt(img, 5, 5) === 0, 'фон должен быть прозрачным');
+  assert(alphaAt(img, 35, 75) > 0, 'хвост должен оказаться слева (рыба развёрнута носом вправо)');
+  assert(alphaAt(img, 265, 75) === 0, 'справа должен быть нос, а не хвост');
+  $('clearBtn').click();
+
+  await openFile(drawing('обычная', true));
+  assert(!$('optCrop').checked, 'выбор галочек должен сохраняться до следующего фото');
+  setCheck('optCrop', true); setCheck('optClear', false);       // crop, but keep the paper
+  $('flipBtn').click();                                         // the user disagrees with the guess
+  $('goBtn').click();
+  const img2 = photoFish()[0].image;
+  assert(img2.width > 221 && img2.width < 250, 'обрезка с запасом, ширина ' + img2.width);
+  assert(alphaAt(img2, 1, 1) === 255, 'бумага должна остаться');
+  $('clearBtn').click(); setCheck('optClear', true);
+});
+
+test('фото, на котором рыбка не распознана, берётся целиком', async () => {
+  const blank = document.createElement('canvas'); blank.width = 120; blank.height = 80;
+  const g = blank.getContext('2d'); g.fillStyle = '#dde'; g.fillRect(0, 0, 120, 80);
+  await openFile(blank);
+  assert($('facingMsg').textContent.includes('не удалось'), 'сообщение: ' + $('facingMsg').textContent);
+  assert($('optCrop').disabled && $('optClear').disabled, 'галочки должны быть недоступны');
+  assert(!$('goBtn').disabled, 'запуск должен быть доступен');
+  $('goBtn').click();
+  const img = photoFish()[0].image;
+  assert(img.width === 120 && img.height === 80 && alphaAt(img, 2, 2) === 255, 'фото должно попасть целиком');
+  $('clearBtn').click();
+});
+
 test('окно камеры: без камеры показывает подсказку и закрывается', async () => {
   $('addBtn').click();
   assert(!$('modal').hidden && !$('stepCamera').hidden && $('stepPreview').hidden, 'окно камеры не открылось');

@@ -1293,15 +1293,21 @@ function toCanvas(source, sx, sy, sw, sh) {
   return c;
 }
 
-// Removes the background (whatever colour dominates the image border, flood-filled from the
-// edges), keeps the big connected pieces and crops to them. tol = 0 keeps the photo as is.
-// Returns a new canvas or null when nothing is left.
-function cutout(src, tol) {
-  const w = src.width, h = src.height, n = w * h;
-  const out = document.createElement('canvas');
-  if (tol <= 0) { out.width = w; out.height = h; out.getContext('2d').drawImage(src, 0, 0); return out; }
+function copyCanvas(src) {
+  const c = document.createElement('canvas'); c.width = src.width; c.height = src.height;
+  c.getContext('2d').drawImage(src, 0, 0);
+  return c;
+}
 
-  const id = src.getContext('2d').getImageData(0, 0, w, h), d = id.data;
+// Finds the fish in a photo: everything that differs from the background, where the background
+// is whatever colour dominates the image border (flood-filled from the edges, tol = how far a
+// colour may be from it). Small detached specks are dropped.
+// Returns { w, h, mask, x0, y0, x1, y1 } (mask[p] = 1 for fish pixels, plus their bounding box)
+// or null when nothing is found; tol = 0 switches the search off.
+function segment(src, tol) {
+  if (tol <= 0) return null;
+  const w = src.width, h = src.height, n = w * h;
+  const d = src.getContext('2d').getImageData(0, 0, w, h).data;
   // background colour = per-channel median of border pixels
   const ch = [[], [], []];
   const sample = p => { for (let c = 0; c < 3; c++) ch[c].push(d[p * 4 + c]); };
@@ -1340,22 +1346,83 @@ function cutout(src, tol) {
   if (biggest < 30) return null;
   const keep = sizes.map(s => s >= biggest * 0.08);
 
+  const mask = new Uint8Array(n);
   let x0 = w, y0 = h, x1 = -1, y1 = -1;
-  const solid = p => label[p] > 0 && keep[label[p]];
   for (let p = 0; p < n; p++) {
-    if (!solid(p)) { d[p * 4 + 3] = 0; continue; }
+    if (label[p] <= 0 || !keep[label[p]]) continue;
+    mask[p] = 1;
     const x = p % w, y = (p / w) | 0;
-    // soften the outline: pixels touching the background become semi-transparent
-    const edge = (x > 0 && !solid(p - 1)) || (x < w - 1 && !solid(p + 1)) || (y > 0 && !solid(p - w)) || (y < h - 1 && !solid(p + w));
-    if (edge) d[p * 4 + 3] = 130;
     if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
   }
-  if (x1 < 0) return null;
-  const tmp = document.createElement('canvas'); tmp.width = w; tmp.height = h;
-  tmp.getContext('2d').putImageData(id, 0, 0);
-  out.width = x1 - x0 + 1; out.height = y1 - y0 + 1;
-  out.getContext('2d').drawImage(tmp, -x0, -y0);
+  return x1 < 0 ? null : { w, h, mask, x0, y0, x1, y1 };
+}
+
+// Guesses which way the fish looks from its silhouette: 1 = head on the right, -1 = on the left.
+// Three hints vote: a tail fin is tall at its very end while a head tapers; the narrow "waist"
+// before the tail sits nearer the tail; and most of the body mass is nearer the head.
+function detectFacing(seg) {
+  const { w, mask, x0, y0, x1, y1 } = seg, len = x1 - x0 + 1;
+  if (len < 8) return 1;
+  const fill = new Float32Array(len), span = new Float32Array(len);   // per column: fish pixels, top-to-bottom extent
+  let mass = 0, moment = 0;
+  for (let x = x0; x <= x1; x++) {
+    let top = -1, bottom = -1, count = 0;
+    for (let y = y0; y <= y1; y++) if (mask[y * w + x]) { if (top < 0) top = y; bottom = y; count++; }
+    fill[x - x0] = count; span[x - x0] = top < 0 ? 0 : bottom - top + 1;
+    mass += count; moment += count * (x - x0);
+  }
+  const avg = (arr, from, to) => { let sum = 0; for (let i = from; i < to; i++) sum += arr[i]; return sum / Math.max(1, to - from); };
+  // hint 1: extent near each end
+  const end = Math.max(2, Math.round(len * 0.06));
+  const left = avg(span, 0, end), right = avg(span, len - end, len);
+  let score = (left - right) / Math.max(left, right, 1);                 // > 0: tall end (tail) on the left
+  // hint 2: the waist, if there is a clear one
+  let waist = -1, least = Infinity;
+  for (let i = Math.round(len * 0.15); i < len * 0.85; i++) if (fill[i] < least) { least = fill[i]; waist = i; }
+  if (waist >= 0) {
+    let maxL = 0, maxR = 0;
+    for (let i = 0; i < waist; i++) maxL = Math.max(maxL, fill[i]);
+    for (let i = waist + 1; i < len; i++) maxR = Math.max(maxR, fill[i]);
+    if (Math.min(maxL, maxR) > least * 1.4) score += (0.5 - waist / len) * 2;   // waist on the left: tail on the left
+  }
+  // hint 3: centre of mass
+  score += (moment / mass / len - 0.5) * 2;
+  return score >= 0 ? 1 : -1;
+}
+
+// Makes the picture of the fish from the photo and the found shape. crop: cut away everything
+// outside the fish's bounding box; transparent: make everything that is not fish see-through.
+// Without a shape (seg = null) the photo is returned whole.
+function buildFish(src, seg, { crop, transparent }) {
+  const c = copyCanvas(src);
+  if (!seg || (!crop && !transparent)) return c;
+  const { w, h, mask } = seg;
+  if (transparent) {
+    const g = c.getContext('2d'), id = g.getImageData(0, 0, w, h), d = id.data;
+    for (let p = 0; p < w * h; p++) {
+      if (!mask[p]) { d[p * 4 + 3] = 0; continue; }
+      const x = p % w, y = (p / w) | 0;
+      // soften the outline: fish pixels touching the background become semi-transparent
+      const edge = (x > 0 && !mask[p - 1]) || (x < w - 1 && !mask[p + 1]) || (y > 0 && !mask[p - w]) || (y < h - 1 && !mask[p + w]);
+      if (edge) d[p * 4 + 3] = 130;
+    }
+    g.putImageData(id, 0, 0);
+  }
+  if (!crop) return c;
+  // with the background kept, leave a small margin around the fish
+  const pad = transparent ? 0 : Math.round(Math.max(seg.x1 - seg.x0, seg.y1 - seg.y0) * 0.04);
+  const cx0 = Math.max(0, seg.x0 - pad), cy0 = Math.max(0, seg.y0 - pad);
+  const cx1 = Math.min(w - 1, seg.x1 + pad), cy1 = Math.min(h - 1, seg.y1 + pad);
+  const out = document.createElement('canvas'); out.width = cx1 - cx0 + 1; out.height = cy1 - cy0 + 1;
+  out.getContext('2d').drawImage(c, -cx0, -cy0);
   return out;
+}
+
+// Shortcut: the fish cut out and cropped; null when nothing is found, the whole photo for tol = 0.
+function cutout(src, tol) {
+  if (tol <= 0) return copyCanvas(src);
+  const seg = segment(src, tol);
+  return seg ? buildFish(src, seg, { crop: true, transparent: true }) : null;
 }
 
 function flipped(c) {
@@ -1421,20 +1488,34 @@ async function startCamera() {
 function closeModal() { stopCamera(); $('modal').hidden = true; raw = result = null; }
 
 function renderPreview() {
+  if (!raw) return;                               // the dialog is closed
   const g = preview.getContext('2d'), pw = preview.width, ph = preview.height;
   const bg = g.createLinearGradient(0, 0, 0, ph);
   bg.addColorStop(0, '#3fc1e8'); bg.addColorStop(1, '#0d5c8a');
   g.fillStyle = bg; g.fillRect(0, 0, pw, ph);
-  const cut = cutout(raw, +$('tol').value);
-  result = cut && flip ? flipped(cut) : cut;
-  $('goBtn').disabled = !result;
-  if (!result) {
-    g.fillStyle = '#fff'; g.font = '16px sans-serif'; g.textAlign = 'center';
-    g.fillText('Ничего не осталось — уменьшите вырезание фона', pw / 2, ph / 2);
-    return;
-  }
+
+  const seg = segment(raw, +$('tol').value);
+  const facing = seg ? detectFacing(seg) : 1;
+  const crop = $('optCrop').checked, transparent = $('optClear').checked;
+  const fish = buildFish(raw, seg, { crop, transparent });
+  const mirror = (facing === -1) !== flip;         // "flip" is the user's correction of the guess
+  result = mirror ? flipped(fish) : fish;          // fish in the tank always have the nose on the right
+
+  $('optCrop').disabled = $('optClear').disabled = !seg;
+  $('facingMsg').textContent = !seg
+    ? 'Рыбку распознать не удалось — в аквариум попадёт фото целиком. Попробуйте подвигать ползунок.'
+    : (facing === 1 ? 'Рыбка найдена, голова справа.' : 'Рыбка найдена, голова слева — картинка развёрнута носом вправо.')
+      + ' Если голова определена неверно, нажмите «Развернуть».';
+
   const s = Math.min((pw - 40) / result.width, (ph - 40) / result.height);
-  g.drawImage(result, (pw - result.width * s) / 2, (ph - result.height * s) / 2, result.width * s, result.height * s);
+  const ox = (pw - result.width * s) / 2, oy = (ph - result.height * s) / 2;
+  g.drawImage(result, ox, oy, result.width * s, result.height * s);
+  if (seg && !crop) {                              // show what was recognised as the fish
+    const bx = mirror ? seg.w - 1 - seg.x1 : seg.x0;
+    g.strokeStyle = '#fff'; g.lineWidth = 2; g.setLineDash([6, 4]);
+    g.strokeRect(ox + bx * s, oy + seg.y0 * s, (seg.x1 - seg.x0 + 1) * s, (seg.y1 - seg.y0 + 1) * s);
+    g.setLineDash([]);
+  }
 }
 function openPreview(c) { raw = c; flip = false; stopCamera(); showStep(false); renderPreview(); }
 
@@ -1444,6 +1525,8 @@ $('modal').onclick = e => { if (e.target === $('modal')) closeModal(); };
 $('retakeBtn').onclick = startCamera;
 $('flipBtn').onclick = () => { flip = !flip; renderPreview(); };
 $('tol').oninput = renderPreview;
+$('optCrop').onchange = renderPreview;
+$('optClear').onchange = renderPreview;
 $('goBtn').onclick = () => { if (result) addPhotoFish(result); closeModal(); };
 
 $('shootBtn').onclick = () => {
@@ -1464,7 +1547,7 @@ $('fileInput').onchange = e => {
 
 // Hooks for tests/tests.js and for poking around in the browser console.
 window.Akvarium = {
-  cutout, addPhotoFish, fishes, jellies, crab, pointer, settings,
+  cutout, segment, detectFacing, buildFish, addPhotoFish, fishes, jellies, crab, pointer, settings,
   SPECIES, Fish, Turtle, makeFishSprite, render, pointerPush, sandY, sandH, unit,
   octo, caveClick, caveGeom, updateOcto, drawOcto,
 };

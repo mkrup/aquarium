@@ -46,3 +46,7 @@ button:disabled { opacity: .5; cursor: default; }
 .seg button:hover { background: rgba(255,255,255,.32); }
 .seg button.on { background: #fff; color: #0b3a5a; font-weight: 600; }
 #tank.nocursor { cursor: none; }
+#facingMsg { margin: 10px 0 6px; }
+.check { display: flex; align-items: center; gap: 8px; margin-top: 6px; font-size: 14px; color: #345; cursor: pointer; }
+.check input { width: 17px; height: 17px; margin: 0; }
+.check:has(input:disabled) { opacity: .5; cursor: default; }

@@ -39,14 +39,17 @@
 
     <div id="stepPreview" hidden>
       <h2>Вот ваша рыбка</h2>
-      <p class="hint">Нос рыбки должен смотреть вправо →. Если фон вырезался плохо, подвигайте ползунок.</p>
+      <p class="hint">Так рыбка будет выглядеть в аквариуме.</p>
       <canvas id="preview" width="420" height="300"></canvas>
-      <label class="slider">Вырезание фона
+      <p id="facingMsg" class="hint"></p>
+      <label class="check"><input id="optCrop" type="checkbox" checked> Обрезать всё, кроме рыбки</label>
+      <label class="check"><input id="optClear" type="checkbox" checked> Сделать прозрачным всё вокруг рыбки</label>
+      <label class="slider">Чувствительность распознавания
         <input id="tol" type="range" min="0" max="200" value="70">
       </label>
       <div class="row">
         <button id="goBtn" class="primary">Запустить в аквариум</button>
-        <button id="flipBtn">⇄ Отразить</button>
+        <button id="flipBtn">⇄ Развернуть</button>
         <button id="retakeBtn">Переснять</button>
       </div>
     </div>
