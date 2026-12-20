@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Тесты аквариума</title>
+<link rel="stylesheet" href="../style.css">
+<style>
+  #test-results { position: fixed; left: 8px; top: 8px; z-index: 100; max-height: 90vh; overflow: auto; margin: 0;
+    padding: 10px 14px; background: rgba(255,255,255,.95); color: #123; border-radius: 8px;
+    font: 13px/1.5 ui-monospace, Menlo, monospace; white-space: pre-wrap; }
+  #test-results[data-status="pass"] { border-left: 6px solid #2a9d4b; }
+  #test-results[data-status="fail"] { border-left: 6px solid #c62828; }
+</style>
+</head>
+<body>
+<!-- The app markup is copied here from ../index.html by tests.js, so the two cannot drift apart. -->
+<pre id="test-results" data-status="running">Тесты выполняются…</pre>
+<script src="tests.js"></script>
+</body>
+</html>

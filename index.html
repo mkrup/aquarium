@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Аквариум</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<canvas id="tank"></canvas>
+
+<div id="settings">
+  <div class="seg" data-key="style"><span>Вид</span><button data-val="cartoon">Мультяшный</button><button data-val="real">Реалистичный</button></div>
+  <div class="seg" data-key="cursor"><span>Курсор</span><button data-val="default">Обычный</button><button data-val="cat">🐱 Кошка</button></div>
+</div>
+
+<div id="ui">
+  <button id="addBtn" class="primary">📷 Добавить рыбку</button>
+  <button id="clearBtn" hidden>Убрать моих рыбок</button>
+</div>
+
+<div id="modal" hidden>
+  <div class="card">
+    <div id="stepCamera">
+      <h2>Сфотографируйте рисунок рыбки</h2>
+      <p class="hint">Поместите рыбку в рамку. Лучше всего — рисунок на однотонном листе, чтобы в рамку попадал только лист.</p>
+      <div id="videoWrap">
+        <video id="video" playsinline autoplay muted></video>
+        <div id="frame"></div>
+      </div>
+      <p id="camMsg" class="error" hidden></p>
+      <div class="row">
+        <button id="shootBtn" class="primary">Сфотографировать</button>
+        <button id="fileBtn">Выбрать файл…</button>
+        <button id="cancelBtn">Отмена</button>
+      </div>
+      <input id="fileInput" type="file" accept="image/*" hidden>
+    </div>
+
+    <div id="stepPreview" hidden>
+      <h2>Вот ваша рыбка</h2>
+      <p class="hint">Нос рыбки должен смотреть вправо →. Если фон вырезался плохо, подвигайте ползунок.</p>
+      <canvas id="preview" width="420" height="300"></canvas>
+      <label class="slider">Вырезание фона
+        <input id="tol" type="range" min="0" max="200" value="70">
+      </label>
+      <div class="row">
+        <button id="goBtn" class="primary">Запустить в аквариум</button>
+        <button id="flipBtn">⇄ Отразить</button>
+        <button id="retakeBtn">Переснять</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>
